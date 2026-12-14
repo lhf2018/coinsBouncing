@@ -1,3 +1,4 @@
+import {installFeedback} from './feedback';
 import './style.css';
 import {Game,slots,goals,speeds,cash,label,type Place} from './game';
 import {createScene} from './render';
@@ -116,6 +117,7 @@ function resize(){const scale=Math.min(root.clientWidth/390,root.clientHeight/84
 new ResizeObserver(resize).observe(root);resize();
 async function start(){
  game=await Game.create(toast,refresh);
+ installFeedback(game,board);
  const [boardScene,workshopScene]=await Promise.all([createScene(board.querySelector('.art')!),createScene(workshop.querySelector('.art')!)]);
  route();
  stage.getBoundingClientRect();

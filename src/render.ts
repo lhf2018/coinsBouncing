@@ -1,6 +1,6 @@
 import {Container,Sprite,Texture,WebGLRenderer} from 'pixi.js';
-import {cash,coinAngle,speeds,type Game} from './game';
-import {maxTokenGrowth,tokenFont} from './token';
+import {cash,coinAngle,coinScale,speeds,type Game} from './game';
+import {tokenFont} from './token';
 const W=390,H=844;
 function point(x:number,y:number){return {x,y};}
 const points=[point(128,388)];
@@ -35,8 +35,9 @@ function belt(g:CanvasRenderingContext2D,distance:number){
  path(g);g.lineWidth=9;g.strokeStyle='#69848b12';g.stroke();
 }
 function amount(g:CanvasRenderingContext2D,text:string,x:number,y:number,size:number,rotation=0){g.save();g.translate(x,y);g.rotate(rotation);g.textAlign='center';g.textBaseline='middle';g.font='900 '+size+'px Arial';g.lineJoin='round';g.lineWidth=3;g.strokeStyle='#172132';g.strokeText(text,0,0);g.fillStyle='#c7f39e';g.fillText(text,0,0);g.restore();}
-function token(g:CanvasRenderingContext2D,value:bigint,x:number,y:number,rotation=0,scale=1){
- g.save();g.translate(x,y);g.rotate(rotation);g.scale(scale,scale);
+function token(g:CanvasRenderingContext2D,value:bigint,x:number,y:number,rotation=0,scale=1,axis=0,stretch=1){
+ g.save();g.translate(x,y);// Deform along the contact normal independently of the rotating text.
+ g.rotate(axis);g.scale(scale*stretch,scale/stretch);g.rotate(rotation-axis);
  g.font=tokenFont;g.textAlign='left';g.textBaseline='alphabetic';
  const text='$'+cash(value);
  const bounds=g.measureText(text);
@@ -58,12 +59,17 @@ function paint(g:CanvasRenderingContext2D,game:Game,work:boolean,alpha:number){
  }
  for(const c of game.coins.values()){
   const p=c.body.translation();
-  const age=Math.max(0,game.tick-c.impactTick-1+alpha)/60;
-  const rebound=Math.min(age/.13,Math.max(0,(.5-age)/.37));
-  const easedRebound=rebound*rebound*(3-2*rebound);
-  const rotation=reduce.matches?0:coinAngle(c,game.tick-1+alpha);
-  const scale=reduce.matches?1:1+Math.min(maxTokenGrowth,c.impact*.075)*easedRebound;
-  token(g,c.value,c.x+(p.x*30-c.x)*alpha,c.y+(p.y*30-c.y)*alpha,rotation,scale);
+  const tick=game.tick-1+alpha;
+  const rotation=reduce.matches?0:coinAngle(c,tick);
+  const scale=reduce.matches?1:coinScale(c,tick);
+  const age=Math.max(0,tick-c.impactTick+1);
+  const strength=Math.min(1,c.impact/12);
+  const squash=Math.max(0,1-Math.abs(age-2)/2);
+  const release=Math.max(0,1-Math.abs(age-8)/6);
+  const fall=Math.min(.09,Math.max(0,c.vy-2)*.009);
+  const stretch=reduce.matches?1:1+strength*(.16*release-.24*squash)+fall;
+  const axis=age<14?c.axis:Math.PI/2;
+  token(g,c.value,c.x+(p.x*30-c.x)*alpha,c.y+(p.y*30-c.y)*alpha,rotation,scale,axis,stretch);
  }
  for(const e of game.effects){const age=game.tick-e.tick;g.globalAlpha=1-age/36;amount(g,'+$'+cash(e.value),e.x,e.y-(reduce.matches?0:age*.55),19);}
  g.globalAlpha=1;

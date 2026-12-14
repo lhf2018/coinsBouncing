@@ -3,6 +3,7 @@ import {tokenRadius} from './token';
 export const slots = [[75,270],[195,270],[315,270],[135,367],[255,367],[75,464],[195,464],[315,464]];
 export const goals = [300n,1800n,7000n];
 export const speeds = [100,120,150,180,210];
+const gravity=9,drag=.18;
 const speedCost = 100n;
 const gearCost = 180n;
 export const slotCost = [100n,180n,300n,500n,800n];
@@ -32,12 +33,21 @@ export function cash(n:bigint) {
 const initial=()=>({wallet:40n,income:0n,stage:0,speed:0,gears:0,bought:0,reward:false,guide:0,visited:false,board:[0,2,0,0,0,0,0,0],bag:[2,0,0,0,0,0],open:[true,true,true,false,false,false,false,false]});
 type State=ReturnType<typeof initial>;
 export type Place={area:'board'|'bag';index:number};
-type Coin={body:R.RigidBody;spacing:R.Collider;value:bigint;born:number;hits:number;last:Map<number,number>;x:number;y:number;vx:number;vy:number;impactTick:number;spin:number;spinStart:number;impact:number;stuckTicks:number};
+type Coin={body:R.RigidBody;spacing:R.Collider;value:bigint;born:number;hits:number;last:Map<number,number>;x:number;y:number;vx:number;vy:number;impactTick:number;spin:number;spinStart:number;axis:number;scaleStart:number;impact:number;flightScale:number;flightEnd:number;stuckTicks:number};
+export function coinScale(coin:Coin,tick:number){
+ const age=Math.max(0,tick-coin.impactTick+1);
+ const peak=Math.max(coin.scaleStart,1.45+Math.min(.25,coin.impact*.02));
+ if(age<6)return peak-(peak-coin.scaleStart)*(1-age/6)**2;
+ const t=Math.max(0,Math.min(1,(age-12)/30));
+ return 1+(peak-1)*(1-t*t*(3-2*t));
+}
 export function coinAngle(coin:Coin, tick:number){
- const duration=60-Math.min(6,coin.impact);
- const progress=Math.max(0,Math.min(1,(tick-coin.impactTick+1)/duration));
- const eased=progress*progress*(3-2*progress);
- return coin.spinStart+coin.spin*2*Math.PI*eased;
+ // Carry angular momentum into a smooth stop with the amount upright.
+ const turn=2*Math.PI;
+ const target=Math.round((coin.spinStart+coin.spin*.36)/turn)*turn;
+ const duration=Math.min(1.35,.78+Math.abs(target-coin.spinStart)*.035);
+ const t=Math.min(1,Math.max(0,tick-coin.impactTick+1)/(60*duration));
+ return coin.spinStart+(target-coin.spinStart)*t*t*(3-2*t)+coin.spin*duration*t*(1-t)**2;
 }
 const keys=['mint.0','mint.1'];
 function decode(raw:string|null){
@@ -61,7 +71,8 @@ export class Game {
  track:{distance:number;previousDistance:number;value:bigint}[]=[];
  coins=new Map<number,Coin>();
  effects:{x:number;y:number;value:bigint;tick:number}[]=[];
- private world=new R.World({x:0,y:7});
+ onPegHit?:(index:number,dx:number,dy:number)=>void;
+ private world=new R.World({x:0,y:gravity});
  private events=new R.EventQueue(true);
  private pegs=new Map<number,R.Collider>();
  private revision=0; private blocked=false; private dirty=false;
@@ -69,7 +80,7 @@ export class Game {
   try { const latest=keys.map(k=>decode(localStorage.getItem(k))).sort((a,b)=>(b?.rev??-1)-(a?.rev??-1))[0]; if(latest){this.s=latest.state;this.revision=latest.rev;} } catch {this.storageError();}
   addEventListener('storage',e=>{if(e.key && keys.includes(e.key) && (decode(e.newValue)?.rev??0)>this.revision){this.blocked=true;this.notify('另一标签页更新了存档，请刷新。');}});
   this.world.timestep=1/60;
-  for(const x of [8,382])this.world.createCollider(R.ColliderDesc.cuboid(.13,9).setTranslation(x/30,10).setCollisionGroups(0x20001).setRestitution(.76));
+  for(const x of [8,382])this.world.createCollider(R.ColliderDesc.cuboid(.13,9).setTranslation(x/30,10).setCollisionGroups(0x20001).setRestitution(.6).setFriction(.1));
   this.sync();this.emit(0);
  }
  private storageError(){this.blocked=true;this.notify('本地存储不可用，进度保留在本次会话。');}
@@ -122,7 +133,7 @@ export class Game {
   if(board>=0)s.board[board]=rewardMultiplier;else if(bag>=0)s.bag[bag]=rewardMultiplier;else return false;
   s.reward=true;this.sync();return true;
  }
- private circle(x:number,y:number,r:number){return this.world.createCollider(R.ColliderDesc.ball(r/30).setTranslation(x/30,y/30).setCollisionGroups(0x20001).setRestitution(.98).setFriction(.06));}
+ private circle(x:number,y:number,r:number){return this.world.createCollider(R.ColliderDesc.ball(r/30).setTranslation(x/30,y/30).setCollisionGroups(0x20001).setRestitution(.9).setFriction(.14));}
  private sync(){
   this.s.board.forEach((p,i)=>{
    const collider=this.pegs.get(i);
@@ -140,18 +151,65 @@ export class Game {
    if(Math.hypot(p.x-x/30,p.y-118/30)<radius+coin.spacing.radius())return false;
   }
   this.seed=seed;
-  const body=this.world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(x/30,118/30).setLinvel((x-195)/52,.75).setCcdEnabled(true));
-  const shape=this.world.createCollider(R.ColliderDesc.ball(8/30).setCollisionGroups(0x10002).setRestitution(.98).setFriction(.04).setActiveEvents(R.ActiveEvents.COLLISION_EVENTS),body);
+  const body=this.world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(x/30,118/30).setLinvel((x-195)/52,.75).setLinearDamping(drag).setCcdEnabled(true));
+  const shape=this.world.createCollider(R.ColliderDesc.ball(8/30).setCollisionGroups(0x10002).setRestitution(.84).setFriction(.1).setActiveEvents(R.ActiveEvents.COLLISION_EVENTS),body);
   // The wider collider only interacts with other labels and adds no mass.
   const spacing=this.world.createCollider(R.ColliderDesc.ball(radius).setCollisionGroups(0x40004).setDensity(0).setRestitution(.65).setFriction(0),body);
-  this.coins.set(shape.handle,{body,spacing,value,born:this.tick,hits:0,last:new Map(),x,y:118,vx:0,vy:0,impactTick:-100,spin:0,spinStart:0,impact:0,stuckTicks:0});
+  this.coins.set(shape.handle,{body,spacing,value,born:this.tick,hits:0,last:new Map(),x,y:118,vx:0,vy:0,impactTick:-100,spin:0,spinStart:0,axis:0,scaleStart:1,impact:0,flightScale:1,flightEnd:0,stuckTicks:0});
   return true;
  }
- private rebound(coin:Coin,impact:number,direction:number){
+ // Speed up only the arc between pegs, preserving its shape and exit speed.
+ private endFlight(c:Coin){
+  if(c.flightScale===1)return;
+  const v=c.body.linvel();
+  c.body.setLinvel({x:v.x/c.flightScale,y:v.y/c.flightScale},true);
+  c.body.setGravityScale(1,true);
+  c.body.setLinearDamping(drag);
+  c.flightScale=1;
+ }
+ // Choose an outgoing arc only at contact. Rapier handles the entire flight.
+ private chainBounce(c:Coin,source:number,velocity:{x:number;y:number}){
+  if(this.pegs.size<2||c.hits>=5||this.tick-(c.last.get(source)??-100)<21)return;
+  const p=c.body.translation();
+  const [sx,sy]=slots[source];
+  const nx=p.x-sx/30,ny=p.y-sy/30;
+  if(ny>.45||c.vx*nx+c.vy*ny>-.35)return;
+  let best=Infinity,flightTime=0;
+  let launch: {x:number;y:number}|undefined;
+  for(const i of this.pegs.keys()){
+   if(i===source||this.tick-(c.last.get(i)??-100)<9)continue;
+   const [x,y]=slots[i];
+   const dx=x/30-p.x,dy=(y-29)/30-p.y;
+   if(Math.hypot(dx,dy)>8.3)continue;
+   // Solve for initial velocity under linear drag and gravity.
+   for(const time of [.52,.63,.75,.9,1.04,1.15]){
+    const travel=(1-Math.exp(-drag*time))/drag;
+    const vx=dx/travel*.94,vy=(dy-gravity*(time-travel)/drag)/travel;
+    if(vx*nx+vy*ny<.45||vy>-.15||Math.hypot(vx,vy)>10.5)continue;
+    const cost=Math.hypot(vx-velocity.x,vy-velocity.y)+time*6+(c.last.has(i)?6:0);
+    if(cost<best){best=cost;flightTime=time;launch={x:vx,y:vy};}
+   }
+  }
+  if(!launch)return;
+  const scale=Math.min(5.5,flightTime/.19);
+  c.flightScale=scale;
+  c.flightEnd=this.tick+Math.ceil(60*flightTime/scale)+2;
+  c.body.setGravityScale(scale*scale,true);
+  c.body.setLinearDamping(drag*scale);
+  c.body.setLinvel({x:launch.x*scale,y:launch.y*scale},true);
+ }
+ private rebound(coin:Coin,dx:number,dy:number){
+  const impact=Math.hypot(dx,dy);
+  const tangent=(coin.vx*dy-coin.vy*dx)/impact;
+  const residual=60*(coinAngle(coin,this.tick-1)-coinAngle(coin,this.tick-2));
+  coin.scaleStart=coinScale(coin,this.tick-1);
   coin.spinStart=coinAngle(coin,this.tick-1);
   coin.impactTick=this.tick;
   coin.impact=impact;
-  coin.spin=direction;
+  coin.axis=Math.atan2(dy,dx);
+  const sign=Math.sign(tangent)||Math.sign(dx)||1;
+  const kick=sign*Math.min(24,impact*(.82+.38*Math.abs(tangent)));
+  coin.spin=Math.max(-27,Math.min(27,residual*.7+kick));
  }
  private settle(id:number){const coin=this.coins.get(id);if(!coin)return;this.coins.delete(id);this.world.removeRigidBody(coin.body);this.s.wallet+=coin.value;this.s.income+=coin.value;this.dirty=true;this.effects.push({x:Math.max(35,Math.min(355,coin.x)),y:565,value:coin.value,tick:this.tick});}
  step(){
@@ -172,8 +230,7 @@ export class Game {
   }
   for(const c of this.coins.values()){
    const p=c.body.translation();const v=c.body.linvel();
-   c.body.setGravityScale(v.y<0?2.6:1,true);
-   c.x=p.x*30;c.y=p.y*30;c.vx=v.x;c.vy=v.y;
+   c.x=p.x*30;c.y=p.y*30;c.vx=v.x/c.flightScale;c.vy=v.y/c.flightScale;
   }
   this.world.step(this.events);
   const contacts:[number,number][]=[];
@@ -181,34 +238,21 @@ export class Game {
    if(!start)return;const id=this.coins.has(a)?a:b;const other=id===a?b:a;
    const coin=this.coins.get(id);
    if(!coin)return;
-   const velocity=coin.body.linvel();
-   const impulse=Math.hypot(velocity.x-coin.vx,velocity.y-coin.vy);
-   if(impulse>.4 && (coin.impactTick!==this.tick || impulse>coin.impact)){
-    const turn=coin.vx*velocity.y-coin.vy*velocity.x;
-    this.rebound(coin,impulse,Math.sign(turn)||Math.sign(velocity.x)||1);
-   }
+   this.endFlight(coin);
+   let pegIndex:number|undefined;
    for(const [i,p] of this.pegs)if(p.handle===other){
+    pegIndex=i;
     contacts.push([id,i]);
-    const center=p.translation();
-    const position=coin.body.translation();
-    if(coin.hits<12){
-     const dx=position.x-center.x,dy=position.y-center.y;
-     const length=Math.hypot(dx,dy)||1;
-     let nx=dx/length,ny=dy/length;
-     // Preserve the surface direction and add enough lateral motion for chains.
-     if(ny<-.35){
-      const direction=Math.abs(nx)>.08?Math.sign(nx):Math.sign(coin.vx)||((i%2)?1:-1);
-      nx=direction*Math.max(.38,Math.abs(nx));
-      ny=-Math.max(.45,Math.abs(ny));
-     }
-     const normalLength=Math.hypot(nx,ny);
-     const speed=Math.min(10,Math.max(8,Math.hypot(coin.vx,coin.vy)*1.15));
-     const vx=nx/normalLength*speed,vy=ny/normalLength*speed;
-     coin.body.setLinvel({x:vx,y:vy},true);
-     coin.body.setGravityScale(vy<0?2.6:1,true);
-     this.rebound(coin,Math.hypot(vx-coin.vx,vy-coin.vy),Math.sign(vx)||1);
-    }
+    this.chainBounce(coin,i,coin.body.linvel());
+    break;
    }
+   const velocity=coin.body.linvel();
+   const dx=velocity.x/coin.flightScale-coin.vx,dy=velocity.y/coin.flightScale-coin.vy;
+   const impulse=Math.hypot(dx,dy);
+   if(impulse>1.2 && (coin.impactTick!==this.tick || impulse>coin.impact)){
+    this.rebound(coin,dx,dy);
+   }
+   if(pegIndex!==undefined&&impulse>1.2)this.onPegHit?.(pegIndex,-dx,-dy);
   });
   contacts.sort((a,b)=>a[1]-b[1]);
   for(const [id,i] of contacts){
@@ -219,17 +263,21 @@ export class Game {
   }
   let settled=false;
   for(const [id,c] of this.coins){
+   if(this.tick>=c.flightEnd)this.endFlight(c);
    const p=c.body.translation();const v=c.body.linvel();
-   // A brief fast rebound gives way to a slower readable descent.
-   const fallLimit=this.tick-c.impactTick<10?6:2.8;
-   if(v.y>fallLimit)c.body.setLinvel({x:v.x,y:fallLimit},true);
+   // Limit excess momentum passed to a falling coin by a fast chain.
+   const speed=Math.hypot(v.x,v.y);
+   if(c.flightScale===1&&speed>17){
+    v.x*=17/speed;v.y*=17/speed;
+    c.body.setLinvel(v,true);
+   }
    if(p.y*30>=576){this.settle(id);settled=true;continue;}
    // Keep escaped coins visible and let them return to the collection line.
-   if(p.x*30<20||p.x*30>370||p.y*30<20){
+   if(p.x*30<12||p.x*30>378||p.y*30<20){
     const x=Math.max(20,Math.min(370,p.x*30));
     const y=Math.max(20,p.y*30);
     c.body.setTranslation({x:x/30,y:y/30},true);c.x=x;c.y=y;
-    c.body.setLinvel({x:p.x*30<20?Math.abs(v.x):p.x*30>370?-Math.abs(v.x):v.x,y:p.y*30<20?Math.max(.6,v.y):v.y},true);
+    c.body.setLinvel({x:p.x*30<12?Math.abs(v.x):p.x*30>378?-Math.abs(v.x):v.x,y:p.y*30<20?Math.max(.6,v.y):v.y},true);
    }
    c.stuckTicks=Math.hypot(v.x,v.y)<.3?c.stuckTicks+1:0;
    if(c.stuckTicks>=120){
